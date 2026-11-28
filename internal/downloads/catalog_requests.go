@@ -19,24 +19,20 @@ import (
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/search"
 )
 
-const catalogSearchPageSize = 20
-const catalogSearchMaxPage = 100
+const (
+	catalogSearchPageSize = 20
+	catalogSearchMaxPage  = 100
+	catalogSearchMaxUnits = 100
+)
 
 func validateCatalogSearch(query string, page int) error {
-	if query == "" || search.UTF16Length(query) > 100 || page < 1 || page > catalogSearchMaxPage {
+	if query == "" || search.UTF16Length(query) > catalogSearchMaxUnits || page < 1 || page > catalogSearchMaxPage {
 		return bad("请输入 1–100 个字的歌名或歌手，页码最多 100")
 	}
 	return nil
 }
 
-func (c *publicCatalog) Search(ctx context.Context, platform, query string, page int) (CatalogPage, error) {
-	query = strings.TrimSpace(query)
-	if err := validateCatalogSearch(query, page); err != nil {
-		return CatalogPage{}, err
-	}
-	if platforms[platform] == "" {
-		return CatalogPage{}, bad("不支持的平台")
-	}
+func (c *publicCatalog) searchCached(ctx context.Context, platform, query string, page int) (CatalogPage, error) {
 	return querycache.Load(ctx, &c.queryCache, querycache.Key("search", platform, query, strconv.Itoa(page)), func(ctx context.Context) (CatalogPage, time.Duration, error) {
 		out, err := c.search(ctx, platform, query, page)
 		out.HasMore = out.HasMore && page < catalogSearchMaxPage

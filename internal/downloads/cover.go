@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/mynora-dot/singverse-go-backend/internal/downloads/lxruntime"
 )
+
+const maxCatalogCoverBytes = 2_000_000
 
 type coverReference struct {
 	url     string
@@ -24,16 +27,19 @@ type coverEntry struct {
 	kind  string
 }
 type coverStore struct {
-	network catalogNetwork
+	network *Network
 	mu      sync.Mutex
 	refs    map[string]coverReference
 	cache   map[string]coverEntry
 	order   []string
-	clock   func() time.Time
 }
 
-func newCovers(network catalogNetwork) CoverStore {
-	return &coverStore{network: network, refs: map[string]coverReference{}, cache: map[string]coverEntry{}, clock: time.Now}
+func newCovers(network *Network) *coverStore {
+	return &coverStore{
+		network: network,
+		refs:    make(map[string]coverReference),
+		cache:   make(map[string]coverEntry),
+	}
 }
 func (c *coverStore) Reference(address string) *string {
 	if address == "" {
@@ -44,7 +50,7 @@ func (c *coverStore) Reference(address string) *string {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.clock()
+	now := time.Now()
 	if len(c.refs) >= 2000 {
 		for id, ref := range c.refs {
 			if now.After(ref.expires) {
@@ -63,7 +69,7 @@ func (c *coverStore) Reference(address string) *string {
 func (c *coverStore) Get(ctx context.Context, id string) ([]byte, string, error) {
 	c.mu.Lock()
 	ref, ok := c.refs[id]
-	if !ok || c.clock().After(ref.expires) {
+	if !ok || time.Now().After(ref.expires) {
 		c.mu.Unlock()
 		return nil, "", missingCover()
 	}
@@ -90,7 +96,7 @@ func (c *coverStore) Get(ctx context.Context, id string) ([]byte, string, error)
 	return data, kind, nil
 }
 
-func fetchCatalogCover(ctx context.Context, network catalogNetwork, address string) ([]byte, string, error) {
+func fetchCatalogCover(ctx context.Context, network *Network, address string) ([]byte, string, error) {
 	preferred := preferredCatalogCover(address)
 	if preferred == address {
 		return readCatalogCover(ctx, network, address)
@@ -135,13 +141,13 @@ func preferredCatalogCover(address string) string {
 	return address
 }
 
-func readCatalogCover(ctx context.Context, network catalogNetwork, address string) ([]byte, string, error) {
+func readCatalogCover(ctx context.Context, network *Network, address string) ([]byte, string, error) {
 	headers := map[string]string{"Accept": "image/jpeg,image/png,image/webp"}
-	reply, err := network.Request(ctx, address, "GET", headers, nil, 2_000_000, false)
+	reply, err := network.Request(ctx, address, http.MethodGet, headers, nil, maxCatalogCoverBytes, false)
 	if err != nil {
 		return nil, "", err
 	}
-	if reply.Status != 200 {
+	if reply.Status != http.StatusOK {
 		return nil, "", missingCover()
 	}
 	extension, err := validateCover(reply.Bytes)
@@ -160,7 +166,7 @@ func coverKind(extension string) string {
 }
 func missingCover() error { return &problem{404, "没有可用的封面"} }
 func validateCover(b []byte) (string, error) {
-	if len(b) == 0 || len(b) > 2000000 {
+	if len(b) == 0 || len(b) > maxCatalogCoverBytes {
 		return "", missingCover()
 	}
 	if len(b) < 12 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WEBP" {

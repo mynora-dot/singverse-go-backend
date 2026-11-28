@@ -49,10 +49,6 @@ func (e *audioContentError) Error() string { return e.detail }
 func (*audioContentError) StatusCode() int { return 400 }
 func (*audioContentError) Unwrap() error   { return lxruntime.ErrQualityUnavailable }
 
-func NewNetwork() *Network {
-	return newNetwork(lxruntime.PublicTransport())
-}
-
 func newNetwork(transport *http.Transport) *Network {
 	return &Network{client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }

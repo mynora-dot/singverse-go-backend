@@ -14,8 +14,6 @@ import (
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/querycache"
 )
 
-type ipLookup func(context.Context, string) ([]net.IPAddr, error)
-
 var fakeDNSRange = netip.MustParsePrefix("198.18.0.0/15")
 
 // PublicCatalogTransport can recover from TUN fake-IP DNS for known platform
@@ -26,9 +24,19 @@ func PublicCatalogTransport(knownHost func(string) bool) *http.Transport {
 		Transport:     &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	primary := n.lookup
+	systemLookup := n.lookup
 	n.lookup = func(ctx context.Context, host string) ([]net.IPAddr, error) {
-		return catalogLookup(ctx, host, knownHost, primary, dns.lookup)
+		addresses, err := systemLookup(ctx, host)
+		if err != nil || len(addresses) == 0 || len(addresses) > maxDNSAddresses || !knownHost(host) {
+			return addresses, err
+		}
+		for _, address := range addresses {
+			ip, ok := netip.AddrFromSlice(address.IP)
+			if !ok || address.Zone != "" || !fakeDNSRange.Contains(ip.Unmap()) {
+				return addresses, nil
+			}
+		}
+		return dns.lookup(ctx, host)
 	}
 	transport := n.client.Transport.(*http.Transport)
 	transport.ForceAttemptHTTP2 = true
@@ -37,20 +45,6 @@ func PublicCatalogTransport(knownHost func(string) bool) *http.Transport {
 	transport.MaxIdleConnsPerHost = 4
 	transport.IdleConnTimeout = 30 * time.Second
 	return transport
-}
-
-func catalogLookup(ctx context.Context, host string, knownHost func(string) bool, system, fallback ipLookup) ([]net.IPAddr, error) {
-	addresses, err := system(ctx, host)
-	if err != nil || len(addresses) == 0 || len(addresses) > 64 || !knownHost(host) {
-		return addresses, err
-	}
-	for _, address := range addresses {
-		ip, ok := netip.AddrFromSlice(address.IP)
-		if !ok || address.Zone != "" || !fakeDNSRange.Contains(ip.Unmap()) {
-			return addresses, nil
-		}
-	}
-	return fallback(ctx, host)
 }
 
 type publicDNS struct {
@@ -98,7 +92,8 @@ func (r *publicDNS) query(ctx context.Context, host, record string, recordType i
 	}
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 32*1024))
 	var trailing any
-	if decoder.Decode(&reply) != nil || decoder.Decode(&trailing) != io.EOF || reply.Status == nil || *reply.Status != 0 || reply.TC || len(reply.Answer) > 64 {
+	if decoder.Decode(&reply) != nil || decoder.Decode(&trailing) != io.EOF ||
+		reply.Status == nil || *reply.Status != 0 || reply.TC || len(reply.Answer) > maxDNSAddresses {
 		return nil, 0, ErrPublicDNS
 	}
 	addresses := []net.IPAddr{}

@@ -20,11 +20,8 @@ import (
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/querycache"
 )
 
-type catalogNetwork interface {
-	Request(context.Context, string, string, map[string]string, []byte, int, bool) (Reply, error)
-}
 type publicCatalog struct {
-	network       catalogNetwork
+	network       *Network
 	kugouDeviceID string
 	qsOnce        sync.Once
 	qs            *qishuiCatalog
@@ -32,7 +29,7 @@ type publicCatalog struct {
 	queryCache    querycache.Cache
 }
 
-func newCatalog(network catalogNetwork) *publicCatalog {
+func newCatalog(network *Network) *publicCatalog {
 	return &publicCatalog{network: network, kugouDeviceID: strings.ReplaceAll(uuid(), "-", "")}
 }
 
@@ -122,7 +119,7 @@ func (c *publicCatalog) send(ctx context.Context, address, platform, method stri
 	if e != nil {
 		return nil, e
 	}
-	if r.Status != 200 {
+	if r.Status != http.StatusOK {
 		switch r.Status {
 		case http.StatusTooManyRequests:
 			return nil, &problem{429, "平台请求过于频繁，请稍后重试"}
@@ -137,7 +134,7 @@ func (c *publicCatalog) send(ctx context.Context, address, platform, method stri
 		text = text[strings.IndexByte(text, '(')+1 : strings.LastIndexByte(text, ')')]
 	}
 	if platform == "kw" {
-		text, e = singleQuotedJSON(text)
+		text, e = jsondata.NormalizeSingleQuoted(text)
 		if e != nil {
 			return nil, unavailable("平台响应发生变化，请稍后重试或更换平台")
 		}
@@ -153,17 +150,25 @@ func (c *publicCatalog) send(ctx context.Context, address, platform, method stri
 		return nil, unavailable("平台响应发生变化，请稍后重试或更换平台")
 	}
 	code := valueText(root["code"])
-	if platform == "wy" && code != "200" || platform == "tx" && code != "" && code != "0" || platform == "kg" && root["status"] != nil && integer(root["status"], 0) != 1 || platform == "mg" && code != "" && !contains([]string{"000000", "0", "200", "00000000"}, code) {
+	available := true
+	switch platform {
+	case "wy":
+		available = code == "200"
+	case "tx":
+		available = code == "" || code == "0"
+	case "kg":
+		available = root["status"] == nil || integer(root["status"], 0) == 1
+	case "mg":
+		available = code == "" || contains([]string{"000000", "0", "200", "00000000"}, code)
+	}
+	if !available {
 		return nil, unavailable("该目录暂不可读取，可能已删除或需要登录权限")
 	}
 	return root, nil
 }
 func (c *publicCatalog) get(ctx context.Context, address, platform string) (map[string]any, error) {
-	return c.send(ctx, address, platform, "GET", nil, nil)
+	return c.send(ctx, address, platform, http.MethodGet, nil, nil)
 }
-
-// Single quoted JSON is parsed as data; provider text is never executed.
-func singleQuotedJSON(s string) (string, error) { return jsondata.NormalizeSingleQuoted(s) }
 
 var htmlTag = regexp.MustCompile(`<[^>]*>`)
 

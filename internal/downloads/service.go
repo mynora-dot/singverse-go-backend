@@ -31,11 +31,11 @@ type Service struct {
 	library      Library
 	log          *slog.Logger
 	q            map[string]string
-	runtime      ScriptRuntime
+	runtime      *lxruntime.Runtime
 	network      *Network
 	catalogNet   *Network
-	catalog      Catalog
-	covers       CoverStore
+	catalog      *publicCatalog
+	covers       *coverStore
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
@@ -52,19 +52,33 @@ type Service struct {
 }
 
 func New(db *sqlx.DB, dialect string, cfg config.Config, cipher Cipher, lib Library, log *slog.Logger) (*Service, error) {
-	q, e := store.ReadQueries(queryFiles, "sql")
-	if e != nil {
-		return nil, e
+	queries, err := store.ReadQueries(queryFiles, "sql")
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if log == nil {
 		log = slog.Default()
 	}
 	catalogNet := newNetwork(lxruntime.PublicCatalogTransport(catalogHost))
-	s := &Service{db: db, dialect: dialect, cfg: cfg, cipher: cipher, library: lib, log: log, q: q, ctx: ctx, cancel: cancel, runtime: lxruntime.New(""), network: NewNetwork(), catalogNet: catalogNet, running: map[string]context.CancelFunc{}, catalogSlots: make(chan struct{}, len(platforms))}
-	s.catalog = newCatalog(catalogNet)
-	s.covers = newCovers(catalogNet)
-	return s, nil
+	return &Service{
+		db:           db,
+		dialect:      dialect,
+		cfg:          cfg,
+		cipher:       cipher,
+		library:      lib,
+		log:          log,
+		q:            queries,
+		runtime:      lxruntime.New(""),
+		network:      newNetwork(lxruntime.PublicTransport()),
+		catalogNet:   catalogNet,
+		catalog:      newCatalog(catalogNet),
+		covers:       newCovers(catalogNet),
+		ctx:          ctx,
+		cancel:       cancel,
+		running:      make(map[string]context.CancelFunc),
+		catalogSlots: make(chan struct{}, len(platforms)),
+	}, nil
 }
 
 // Start is called after the composition root has installed transactional hooks.

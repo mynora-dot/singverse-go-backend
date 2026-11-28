@@ -17,15 +17,19 @@ import (
 // ErrPublicDNS indicates that a host could not be resolved exclusively to public IPs.
 var ErrPublicDNS = errors.New("no validated public DNS addresses")
 
+const maxDNSAddresses = 64
+
 type network struct {
 	client *http.Client
 	lookup func(context.Context, string) ([]net.IPAddr, error)
-	dial   func(context.Context, string, string) (net.Conn, error)
+	dialer net.Dialer
 }
 
 func newNetwork() *network {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
-	n := &network{lookup: net.DefaultResolver.LookupIPAddr, dial: dialer.DialContext}
+	n := &network{
+		lookup: net.DefaultResolver.LookupIPAddr,
+		dialer: net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1},
+	}
 	transport := &http.Transport{
 		Proxy:                  nil,
 		DialContext:            n.dialPublic,
@@ -49,7 +53,7 @@ func (n *network) dialPublic(ctx context.Context, networkName, address string) (
 		return nil, ErrNetwork
 	}
 	addresses, err := n.lookup(ctx, host)
-	if err != nil || len(addresses) == 0 || len(addresses) > 64 {
+	if err != nil || len(addresses) == 0 || len(addresses) > maxDNSAddresses {
 		return nil, ErrPublicDNS
 	}
 	for _, ip := range addresses {
@@ -62,7 +66,7 @@ func (n *network) dialPublic(ctx context.Context, networkName, address string) (
 		if ctx.Err() != nil {
 			break
 		}
-		conn, err := n.dial(ctx, networkName, net.JoinHostPort(ip.IP.String(), port))
+		conn, err := n.dialer.DialContext(ctx, networkName, net.JoinHostPort(ip.IP.String(), port))
 		if err == nil {
 			return conn, nil
 		}

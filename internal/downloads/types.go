@@ -48,28 +48,12 @@ type Collection struct {
 	HasMore                        bool
 	Warning                        string
 }
-type Catalog interface {
-	Search(context.Context, string, string, int) (CatalogPage, error)
-	Reference(context.Context, string) (CatalogReference, error)
-	Collection(context.Context, CatalogReference, int) (Collection, error)
-	Detail(context.Context, Track) (Track, error)
-	Lyrics(context.Context, Track) (string, error)
-}
-type CoverStore interface {
-	Reference(string) *string
-	Get(context.Context, string) ([]byte, string, error)
-}
 type Cipher interface {
 	Encrypt(string, string) (string, error)
 	Decrypt(string, string) (string, error)
 }
 type Library interface {
 	Publication(context.Context, string, func() error) error
-}
-type ScriptRuntime interface {
-	Inspect(context.Context, string, string) (map[string][]string, error)
-	Resolve(context.Context, string, string, string, string, map[string]any) (string, error)
-	Close()
 }
 type SourceInput struct {
 	Name        string `json:"name"`

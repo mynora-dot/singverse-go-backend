@@ -17,7 +17,7 @@ import (
 )
 
 // Route catalogue requests through the same bounded, public-only network boundary.
-type qishuiTransport struct{ network catalogNetwork }
+type qishuiTransport struct{ network *Network }
 
 func (t qishuiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var body []byte
@@ -44,18 +44,13 @@ func (t qishuiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: r.Status, Header: h, Body: io.NopCloser(bytes.NewReader(r.Bytes)), Request: req}, nil
 }
 
-type qishuiReader interface {
-	SearchPage(context.Context, string, string, string) (map[string]any, error)
-	Track(context.Context, string) (map[string]any, error)
-	Playlist(context.Context, string, string) (map[string]any, error)
-}
 type qishuiSearchPages struct {
 	at      time.Time
 	cursors map[int]string
 	permit  chan struct{}
 }
 type qishuiCatalog struct {
-	client qishuiReader
+	client *qishui.Client
 	mu     sync.Mutex
 	pages  map[string]*qishuiSearchPages
 }

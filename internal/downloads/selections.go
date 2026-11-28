@@ -92,10 +92,8 @@ func (s *Service) Search(ctx context.Context, query, platform string, page int) 
 	}
 	answers := make([]response, len(codes))
 	var wg sync.WaitGroup
-	for i, p := range codes {
-		wg.Add(1)
-		go func(i int, p string) {
-			defer wg.Done()
+	for i, code := range codes {
+		wg.Go(func() {
 			select {
 			case s.catalogSlots <- struct{}{}:
 				defer func() { <-s.catalogSlots }()
@@ -103,8 +101,8 @@ func (s *Service) Search(ctx context.Context, query, platform string, page int) 
 				answers[i].err = searchCtx.Err()
 				return
 			}
-			answers[i].page, answers[i].err = s.catalog.Search(searchCtx, p, query, page)
-		}(i, p)
+			answers[i].page, answers[i].err = s.catalog.searchCached(searchCtx, code, query, page)
+		})
 	}
 	wg.Wait()
 	tracks := []Track{}
