@@ -2,37 +2,67 @@ package catalog
 
 import (
 	"context"
-	"crypto/md5"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"github.com/mynora-dot/singverse-go-backend/internal/platform/search"
-	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
-	"golang.org/x/text/unicode/norm"
 	"sort"
 	"strings"
+
+	"github.com/mynora-dot/singverse-go-backend/internal/artistname"
+	"github.com/mynora-dot/singverse-go-backend/internal/platform/search"
+	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
 )
 
-func artistName(v string) string { return strings.TrimSpace(norm.NFKC.String(strings.TrimSpace(v))) }
-func artistID(name string) string {
-	b := md5.Sum([]byte("artist:" + sha(artistName(name))))
-	b[6] = (b[6] & 15) | 48
-	b[8] = (b[8] & 63) | 128
-	h := hex.EncodeToString(b[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
-func (s *Service) artist(ctx context.Context, tx store.DBTX, id string) (map[string]any, error) {
+func (s *Service) artistRecord(ctx context.Context, tx store.DBTX, id string) (map[string]any, error) {
 	r, e := one(ctx, tx, s.q["a_find"], id)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = fail(404, "歌手不存在")
 	}
 	return r, e
 }
-func artistProfile(r map[string]any) (map[string]any, error) {
+func (s *Service) artist(ctx context.Context, tx store.DBTX, id string) (map[string]any, error) {
+	r, e := s.artistRecord(ctx, tx, id)
+	if e == nil && r["merged_into_id"] != nil {
+		return nil, fail(409, "歌手已合并，请刷新后重试")
+	}
+	return r, e
+}
+func (s *Service) resolvedArtist(ctx context.Context, tx store.DBTX, id string) (map[string]any, error) {
+	r, e := s.artistRecord(ctx, tx, id)
+	if e == nil && r["merged_into_id"] != nil {
+		return s.artist(ctx, tx, str(r["merged_into_id"]))
+	}
+	return r, e
+}
+func (s *Service) loadArtistProfile(ctx context.Context, tx store.DBTX, r map[string]any) (map[string]any, error) {
+	sources, e := query(ctx, tx, s.q["a_mergedSources"], r["id"])
+	if e != nil {
+		return nil, e
+	}
+	return artistProfile(r, sources)
+}
+func mergedArtistSources(rows []map[string]any) map[string][]map[string]any {
+	sources := map[string][]map[string]any{}
+	for _, row := range rows {
+		if target := str(row["merged_into_id"]); target != "" {
+			sources[target] = append(sources[target], row)
+		}
+	}
+	return sources
+}
+func artistProfile(r map[string]any, sources []map[string]any) (map[string]any, error) {
 	aliases, e := decode[[]string](r["aliases_json"])
 	if e != nil {
 		return nil, e
 	}
+	for _, source := range sources {
+		names, e := decode[[]string](source["aliases_json"])
+		if e != nil {
+			return nil, e
+		}
+		aliases = append(aliases, str(source["name"]))
+		aliases = append(aliases, names...)
+	}
+	aliases = artistname.Aliases(str(r["name"]), aliases)
 	v := map[string]any{"id": r["id"], "name": r["name"], "type": r["artist_type"], "biography": r["biography"], "active": num(r["active"]) == 1, "revision": num(r["revision"]), "createdAt": r["created_at"], "updatedAt": r["updated_at"], "managed": true, "aliases": aliases, "automatic": r["name_key"] != nil}
 	states := []string{}
 	for _, kind := range []string{"portrait", "background"} {
@@ -63,60 +93,71 @@ func artistProfile(r map[string]any) (map[string]any, error) {
 	return v, nil
 }
 func (s *Service) ensureArtists(ctx context.Context, tx store.DBTX) (map[string][]map[string]any, error) {
+	if e := s.exec(ctx, tx, "a_lock"); e != nil {
+		return nil, e
+	}
+	return s.artistGroups(ctx, tx)
+}
+
+// artistGroups reads and materializes the registry while the caller holds a_lock.
+func (s *Service) artistGroups(ctx context.Context, tx store.DBTX) (map[string][]map[string]any, error) {
 	songs, e := s.library.LibrarySongs(ctx, tx)
 	if e != nil {
 		return nil, e
 	}
+	rows, e := query(ctx, tx, s.q["a_list"])
+	if e != nil {
+		return nil, e
+	}
+	byNameKey := make(map[string]map[string]any, len(rows))
+	byID := make(map[string]map[string]any, len(rows))
+	for _, row := range rows {
+		byNameKey[str(row["name_key"])] = row
+		byID[str(row["id"])] = row
+	}
 	groups := map[string][]map[string]any{}
-	names := map[string]string{}
 	for _, raw := range songs {
 		p := partyProjection(raw)
 		seen := map[string]bool{}
 		for _, name := range stringsArray(p["artists"]) {
-			name = artistName(name)
+			name = artistname.Normalize(name)
 			if name == "" {
 				continue
 			}
-			key := artistID(name)
-			if !seen[key] {
-				groups[key] = append(groups[key], raw)
-				names[key] = name
-				seen[key] = true
-			}
-		}
-	}
-	if e = s.exec(ctx, tx, "a_lock"); e != nil {
-		return nil, e
-	}
-	priorRows, e := query(ctx, tx, s.q["a_list"])
-	if e != nil {
-		return nil, e
-	}
-	prior := map[string]map[string]any{}
-	for _, r := range priorRows {
-		prior[str(r["name_key"])] = r
-	}
-	for key, name := range names {
-		r := prior[sha(name)]
-		if r == nil {
-			at := now()
-			if e = s.exec(ctx, tx, "a_insert", key, name, sha(name), sha(name), at, at); e != nil {
-				return nil, e
-			}
-			for _, kind := range []string{"PORTRAIT", "BACKGROUND"} {
-				if e = s.exec(ctx, tx, "a_ensureFetch", key, kind); e != nil {
+			nameKey := sha(name)
+			row := byNameKey[nameKey]
+			if row == nil {
+				id, at := artistname.ID(name), now()
+				if e = s.exec(ctx, tx, "a_insert", id, name, nameKey, nameKey, at, at); e != nil {
 					return nil, e
 				}
-			}
-		} else {
-			for _, kind := range []string{"PORTRAIT", "BACKGROUND"} {
-				column := strings.ToLower(kind) + "_fetch_state"
-				if str(r[column]) == "DORMANT" {
-					if e = s.exec(ctx, tx, "a_retryImage", r["id"], kind); e != nil {
+				for _, kind := range []string{"PORTRAIT", "BACKGROUND"} {
+					if e = s.exec(ctx, tx, "a_ensureFetch", id, kind); e != nil {
 						return nil, e
 					}
 				}
+				row = map[string]any{"id": id}
+				byNameKey[nameKey] = row
 			}
+			if target := str(row["merged_into_id"]); target != "" {
+				row = byID[target]
+			}
+			id := str(row["id"])
+			if seen[id] {
+				continue
+			}
+			if len(groups[id]) == 0 {
+				for _, kind := range []string{"PORTRAIT", "BACKGROUND"} {
+					column := strings.ToLower(kind) + "_fetch_state"
+					if str(row[column]) == "DORMANT" {
+						if e = s.exec(ctx, tx, "a_retryImage", id, kind); e != nil {
+							return nil, e
+						}
+					}
+				}
+			}
+			groups[id] = append(groups[id], raw)
+			seen[id] = true
 		}
 	}
 
@@ -133,25 +174,31 @@ func (s *Service) ensureArtists(ctx context.Context, tx store.DBTX) (map[string]
 	return groups, nil
 }
 func (s *Service) artistGet(ctx context.Context, id string) (any, error) {
-	var out any
+	var out map[string]any
 	e := store.WithinTx(ctx, s.db, func(tx store.DBTX) error {
-		groups, e := s.ensureArtists(ctx, tx)
-		if e != nil {
+		if e := s.exec(ctx, tx, "a_lock"); e != nil {
 			return e
 		}
-		r, e := s.artist(ctx, tx, id)
-		if e != nil {
-			return e
-		}
-		v, e := artistProfile(r)
-		if e != nil {
-			return e
-		}
-		v["count"] = len(groups[id])
-		out = v
-		return nil
+		var e error
+		out, e = s.artistWithCount(ctx, tx, id)
+		return e
 	})
 	return out, e
+}
+func (s *Service) artistWithCount(ctx context.Context, tx store.DBTX, id string) (map[string]any, error) {
+	groups, e := s.artistGroups(ctx, tx)
+	if e != nil {
+		return nil, e
+	}
+	r, e := s.resolvedArtist(ctx, tx, id)
+	if e != nil {
+		return nil, e
+	}
+	v, e := s.loadArtistProfile(ctx, tx, r)
+	if e == nil {
+		v["count"] = len(groups[str(r["id"])])
+	}
+	return v, e
 }
 
 type ArtistFilter struct {
@@ -180,6 +227,8 @@ func (s *Service) filteredArtists(ctx context.Context, tx store.DBTX, f ArtistFi
 		return nil, e
 	}
 	items := []map[string]any{}
+	sources := mergedArtistSources(rows)
+	needle := search.Normalize(f.Q)
 	for _, r := range rows {
 		id := str(r["id"])
 		if len(groups[id]) == 0 {
@@ -189,15 +238,18 @@ func (s *Service) filteredArtists(ctx context.Context, tx store.DBTX, f ArtistFi
 		if kind == "PERSON" {
 			kind = "UNKNOWN"
 		}
-		if !strings.Contains(search.Searchable(str(r["name"])+" "+str(r["aliases_json"])), search.Normalize(f.Q)) || f.Type != "" && kind != f.Type || f.CountLessThan != nil && len(groups[id]) >= *f.CountLessThan {
+		if f.Type != "" && kind != f.Type || f.CountLessThan != nil && len(groups[id]) >= *f.CountLessThan {
 			continue
 		}
 		if f.Artwork == "MISSING" && r["portrait_version"] != nil || f.Artwork == "REVIEW" && str(r["portrait_fetch_state"]) != "NEEDS_REVIEW" {
 			continue
 		}
-		v, e := artistProfile(r)
+		v, e := artistProfile(r, sources[id])
 		if e != nil {
 			return nil, e
+		}
+		if !artistname.Matches(str(r["name"]), v["aliases"].([]string), needle) {
+			continue
 		}
 		v["count"] = len(groups[id])
 		items = append(items, v)
@@ -246,7 +298,14 @@ func (s *Service) artistSongs(ctx context.Context, id string, p, size int) (any,
 		}
 		items, ok := groups[id]
 		if !ok {
-			return fail(404, "歌手不存在")
+			r, e := s.resolvedArtist(ctx, tx, id)
+			if e != nil {
+				return e
+			}
+			items, ok = groups[str(r["id"])]
+			if !ok {
+				return fail(404, "歌手不存在")
+			}
 		}
 		out = page(items, p, size)
 		return nil
@@ -271,7 +330,7 @@ func (s *Service) category(ctx context.Context, id, kind string, revision int64)
 		if e != nil {
 			return nil, e
 		}
-		return artistProfile(r)
+		return s.loadArtistProfile(ctx, tx, r)
 	})
 }
 func imageKind(v string) (string, error) {
@@ -347,7 +406,7 @@ func (s *Service) artistImage(ctx context.Context, id, kind, expected string, b 
 		if e != nil {
 			return nil, e
 		}
-		return artistProfile(r)
+		return s.loadArtistProfile(ctx, tx, r)
 	})
 }
 func (s *Service) retryArtwork(ctx context.Context, id string) error {

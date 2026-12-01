@@ -2,10 +2,8 @@ package party
 
 import (
 	"context"
-	"crypto/md5"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,11 +11,11 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mynora-dot/singverse-go-backend/internal/artistname"
 	"github.com/mynora-dot/singverse-go-backend/internal/metastandard"
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/httpx"
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/search"
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
-	"golang.org/x/text/unicode/norm"
 )
 
 func stringList(v any) []string {
@@ -116,16 +114,17 @@ type readIndex struct {
 	entries                          []readEntry
 	byID                             map[string]readEntry
 	artists                          map[string]document
+	mergedArtists                    map[string]string
 	built                            time.Time
 	checked                          time.Time
 	fingerprint, profilesFingerprint string
 }
 
-func artistID(name string) string {
-	b := md5.Sum([]byte("artist:" + hash(name)))
-	b[6] = (b[6] & 15) | 48
-	b[8] = (b[8] & 63) | 128
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+func (index *readIndex) artistID(id string) string {
+	if target := index.mergedArtists[id]; target != "" {
+		return target
+	}
+	return id
 }
 func (s *Service) Invalidate() { s.indexMu.Lock(); s.index = nil; s.indexMu.Unlock() }
 func (s *Service) current(ctx context.Context) (*readIndex, error) {
@@ -165,25 +164,42 @@ func (s *Service) current(ctx context.Context) (*readIndex, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &readIndex{entries: []readEntry{}, byID: map[string]readEntry{}, artists: map[string]document{}, built: s.now(), checked: s.now(), fingerprint: fingerprint, profilesFingerprint: profilesFingerprint}
+	out := &readIndex{entries: []readEntry{}, byID: map[string]readEntry{}, artists: map[string]document{}, mergedArtists: map[string]string{}, built: s.now(), checked: s.now(), fingerprint: fingerprint, profilesFingerprint: profilesFingerprint}
 	profiles := map[string]document{}
+	profileIDs := map[string]string{}
+	mergedAliases := map[string][]string{}
 	rows, err := s.db.QueryContext(ctx, s.q["artist_profiles"])
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var key, name, kind, state string
+		var key, name, kind, state, rawAliases string
 		var revision int64
 		var active int
-		var nameKey, portrait, background sql.NullString
-		if err = rows.Scan(&key, &name, &kind, &revision, &active, &nameKey, &state, &portrait, &background); err != nil {
+		var nameKey, portrait, background, mergedInto sql.NullString
+		if err = rows.Scan(&key, &name, &kind, &revision, &active, &nameKey, &state, &portrait, &background, &rawAliases, &mergedInto); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if !nameKey.Valid {
 			continue
 		}
-		v := document{"id": key, "name": name, "type": kind, "revision": revision, "active": active == 1, "automatic": true, "fetchState": state, "aliases": []string{}, "biography": ""}
+		var aliases []string
+		if err = json.Unmarshal([]byte(rawAliases), &aliases); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		normalized := artistname.Normalize(name)
+		if mergedInto.Valid {
+			target := mergedInto.String
+			out.mergedArtists[key] = target
+			profileIDs[normalized] = target
+			mergedAliases[target] = append(mergedAliases[target], name)
+			mergedAliases[target] = append(mergedAliases[target], aliases...)
+			continue
+		}
+		profileIDs[normalized] = key
+		v := document{"id": key, "name": name, "type": kind, "revision": revision, "active": active == 1, "automatic": true, "fetchState": state, "aliases": aliases, "biography": ""}
 		if portrait.Valid {
 			v["portraitVersion"] = portrait.String
 			v["portraitPath"] = "/api/v1/tv/library/artists/" + key + "/images/portrait"
@@ -192,12 +208,15 @@ func (s *Service) current(ctx context.Context) (*readIndex, error) {
 			v["backgroundVersion"] = background.String
 			v["backgroundPath"] = "/api/v1/tv/library/artists/" + key + "/images/background"
 		}
-		profiles[norm.NFKC.String(strings.TrimSpace(name))] = v
+		profiles[key] = v
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
+	}
+	for key, profile := range profiles {
+		profile["aliases"] = artistname.Aliases(str(profile, "name"), append(stringList(profile["aliases"]), mergedAliases[key]...))
 	}
 	for _, song := range songs {
 		if state := str(song, "mediaVerification"); state != "" && state != "PRESENT" {
@@ -208,16 +227,20 @@ func (s *Service) current(ctx context.Context) (*readIndex, error) {
 		entry := readEntry{song: projection, raw: song, search: search.Searchable(str(projection, "title") + " " + strings.Join(names, " ") + " " + str(projection, "album")), code: str(object(song, "result"), "songCode"), artists: []string{}}
 		seen := map[string]bool{}
 		for _, name := range names {
-			name = norm.NFKC.String(strings.TrimSpace(name))
+			name = artistname.Normalize(name)
 			if name == "" {
 				continue
 			}
-			profile := profiles[name]
-			if profile == nil {
-				profile = document{"id": artistID(name), "name": name, "type": "UNKNOWN", "aliases": []string{}, "biography": "", "automatic": true, "fetchState": "PENDING", "active": true, "revision": int64(0)}
-				profiles[name] = profile
+			key := profileIDs[name]
+			if key == "" {
+				key = artistname.ID(name)
+				profileIDs[name] = key
 			}
-			key := str(profile, "id")
+			profile := profiles[key]
+			if profile == nil {
+				profile = document{"id": key, "name": name, "type": "UNKNOWN", "aliases": []string{}, "biography": "", "automatic": true, "fetchState": "PENDING", "active": true, "revision": int64(0)}
+				profiles[key] = profile
+			}
 			if seen[key] {
 				continue
 			}
@@ -343,7 +366,7 @@ func (s *Service) searchSongs(c *gin.Context, mobile bool) {
 		return
 	}
 	needle := search.Normalize(c.DefaultQuery("q", ""))
-	artist := c.Query("artistId")
+	artist := index.artistID(c.Query("artistId"))
 	items := []document{}
 	from, to := int64(page)*int64(size), int64(page+1)*int64(size)
 	total := 0
@@ -471,7 +494,7 @@ func (s *Service) registerLibrary(r *gin.Engine) {
 			items := []document{}
 			needle := search.Normalize(c.Query("q"))
 			for _, v := range index.artists {
-				if needle == "" || strings.Contains(search.Searchable(str(v, "name")), needle) {
+				if artistname.Matches(str(v, "name"), stringList(v["aliases"]), needle) {
 					items = append(items, v)
 				}
 			}
@@ -489,7 +512,7 @@ func (s *Service) registerLibrary(r *gin.Engine) {
 				s.report(c, err)
 				return
 			}
-			v := index.artists[c.Param("id")]
+			v := index.artists[index.artistID(c.Param("id"))]
 			if v == nil {
 				s.report(c, fail(404, "歌手不在当前曲库中"))
 				return

@@ -12501,6 +12501,105 @@
         "description": "Active artists derived from effective song credits. Name, alias/pinyin, type, song count and artwork filters are evaluated on the server before counting and pagination. Stable ordering is name then ID; default size 20, maximum 100. Legacy PERSON is treated as UNKNOWN for filtering."
       }
     },
+    "/api/v1/artists/merge": {
+      "post": {
+        "operationId": "mergeArtistProfiles",
+        "summary": "Manually merge artist profiles into one retained profile",
+        "description": "Atomically assigns the source artists and their existing merged names to the target. The target keeps its profile and artwork. Artist listings count each associated song once and resolve old artist IDs and aliases to the target. An already applied selection can be retried.",
+        "tags": [
+          "Artist library"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target",
+                  "sources"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "revision"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 1
+                      }
+                    }
+                  },
+                  "sources": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 999,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retained artist with aliases and its distinct song count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtistProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selection, duplicate artist ID, or missing revision"
+          },
+          "401": {
+            "description": "Administrator authentication required"
+          },
+          "403": {
+            "description": "Same-origin CSRF validation failed"
+          },
+          "404": {
+            "description": "An artist profile does not exist"
+          },
+          "409": {
+            "description": "A selection is stale, an artist was merged elsewhere, or a profile is unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/artists/{id}": {
       "get": {
         "operationId": "getManagedArtist",
@@ -32305,10 +32404,9 @@
           },
           "aliases": {
             "type": "array",
-            "maxItems": 20,
+            "description": "Other names of this artist, including names and aliases from merged profiles.",
             "items": {
-              "type": "string",
-              "maxLength": 120
+              "type": "string"
             }
           },
           "type": {

@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/mynora-dot/singverse-go-backend/internal/platform/jsondata"
-	"github.com/mynora-dot/singverse-go-backend/internal/platform/querycache"
-	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +12,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mynora-dot/singverse-go-backend/internal/artistname"
+	"github.com/mynora-dot/singverse-go-backend/internal/platform/jsondata"
+	"github.com/mynora-dot/singverse-go-backend/internal/platform/querycache"
+	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
 )
 
 type ArtworkChoice struct {
@@ -199,7 +201,7 @@ func fetchSourceJSON(ctx context.Context, api *http.Client, address, host, key s
 	return root, nil
 }
 func list(v any) []any          { a, _ := v.([]any); return a }
-func canonical(s string) string { return strings.ToLower(artistName(s)) }
+func canonical(s string) string { return strings.ToLower(artistname.Normalize(s)) }
 func recording(ctx context.Context, mbid string, titles []string) (bool, error) {
 	for i, title := range titles {
 		if i >= 3 {
@@ -451,6 +453,6 @@ func (s *Service) selectArtwork(ctx context.Context, id, kind, provider, externa
 		if e != nil {
 			return nil, e
 		}
-		return artistProfile(r)
+		return s.loadArtistProfile(ctx, tx, r)
 	})
 }

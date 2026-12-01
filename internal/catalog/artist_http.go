@@ -3,14 +3,23 @@ package catalog
 import (
 	"database/sql"
 	"errors"
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/httpx"
-	"strconv"
 )
 
 func (s *Service) registerArtists(r *gin.Engine) {
 	base := "/api/v1/artists"
 	s.registerArtworkBatches(r, base)
+	r.POST(base+"/merge", func(c *gin.Context) {
+		var in ArtistMerge
+		if !httpx.Decode(c, &in, 150000) {
+			return
+		}
+		v, e := s.mergeArtists(c.Request.Context(), in)
+		s.reply(c, 200, v, e)
+	})
 	r.GET(base+"/artwork-settings", func(c *gin.Context) { v, e := s.artworkSettings(c.Request.Context()); s.reply(c, 200, v, e) })
 	r.PUT(base+"/artwork-settings", func(c *gin.Context) {
 		var in struct {

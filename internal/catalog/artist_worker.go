@@ -83,6 +83,11 @@ func (s *Service) processArtwork(ctx context.Context) {
 				if e != nil {
 					return e
 				}
+				merged, e := store.QueryFingerprint(ctx, tx, s.q["a_mergeFingerprint"])
+				if e != nil {
+					return e
+				}
+				fingerprint += ":" + merged
 				changed = groups == nil || fingerprint != s.artworkFingerprint
 			}
 			if changed {

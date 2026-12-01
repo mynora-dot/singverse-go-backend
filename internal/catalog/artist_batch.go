@@ -128,14 +128,18 @@ func (s *Service) closeArtworkReviews(ctx context.Context, tx store.DBTX, artist
 	if kind != "PORTRAIT" {
 		return nil
 	}
-	rows, e := query(ctx, tx, s.q["ab_reviewBatches"], artist)
+	return s.resolveArtworkItems(ctx, tx, artist, state, message, false)
+}
+
+func (s *Service) resolveArtworkItems(ctx context.Context, tx store.DBTX, artist, state, message string, includeUnfinished bool) error {
+	rows, e := query(ctx, tx, s.q["ab_openBatches"], artist, includeUnfinished)
 	if e != nil {
 		return e
 	}
 	if len(rows) == 0 {
 		return nil
 	}
-	if e = s.exec(ctx, tx, "ab_resolveReviews", state, message, now(), artist); e != nil {
+	if e = s.exec(ctx, tx, "ab_resolveItems", state, message, now(), artist, includeUnfinished); e != nil {
 		return e
 	}
 	for _, row := range rows {
@@ -186,12 +190,12 @@ func (s *Service) artworkBatch(ctx context.Context, batch string, p, size int) (
 	return out, e
 }
 
-type ArtistCategorySelection struct {
+type ArtistSelection struct {
 	ID       string `json:"id"`
 	Revision int64  `json:"revision"`
 }
 
-func (s *Service) categorizeArtists(ctx context.Context, selected []ArtistCategorySelection, kind string) (any, error) {
+func (s *Service) categorizeArtists(ctx context.Context, selected []ArtistSelection, kind string) (any, error) {
 	if len(selected) == 0 || len(selected) > 1000 || !has(kind, "MALE", "FEMALE", "GROUP", "UNKNOWN") {
 		return nil, fail(400, "请选择 1～1000 位歌手和有效类型")
 	}
@@ -250,8 +254,8 @@ func (s *Service) registerArtworkBatches(r *gin.Engine, base string) {
 	})
 	r.POST(base+"/categories", func(c *gin.Context) {
 		var in struct {
-			Artists []ArtistCategorySelection `json:"artists"`
-			Type    string                    `json:"type"`
+			Artists []ArtistSelection `json:"artists"`
+			Type    string            `json:"type"`
 		}
 		if !httpx.Decode(c, &in, 150000) {
 			return

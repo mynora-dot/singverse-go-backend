@@ -55,8 +55,12 @@ func (s *Service) ArtistProfiles(ctx context.Context) ([]map[string]any, error) 
 		return nil, e
 	}
 	out := []map[string]any{}
+	sources := mergedArtistSources(rows)
 	for _, r := range rows {
-		v, e := artistProfile(r)
+		if r["merged_into_id"] != nil {
+			continue
+		}
+		v, e := artistProfile(r, sources[str(r["id"])])
 		if e != nil {
 			return nil, e
 		}
@@ -72,7 +76,7 @@ func (s *Service) ArtistProfile(ctx context.Context, id string) (map[string]any,
 	if e != nil {
 		return nil, e
 	}
-	return artistProfile(r)
+	return s.loadArtistProfile(ctx, s.db, r)
 }
 
 // ValidatePlaylist checks the complete future selection without creating a
