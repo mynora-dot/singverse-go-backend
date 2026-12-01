@@ -6,6 +6,11 @@ import (
 	"github.com/mynora-dot/singverse-go-backend/internal/platform/store"
 )
 
+func (s *Service) PendingReviewCount(ctx context.Context) (int64, error) {
+	row, err := store.Map(ctx, s.db, s.q["c_reviewCount"])
+	return num(row["total"]), err
+}
+
 // ClassificationOverview summarizes classification tasks for the admin home page:
 // the number of running/paused tasks, the total items awaiting review, and the
 // newest task id. It reuses taskView with no item rows.

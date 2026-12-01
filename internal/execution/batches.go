@@ -74,9 +74,13 @@ func matchesAudio(row, filter map[string]any) bool {
 		return false
 	}
 	if state == "UNCONFIRMED" {
-		return len(array(status["streams"])) == 2 && str(status, "state") != "CONFIRMED"
+		return audioNeedsReview(status)
 	}
 	return state == "" || state == str(row, "category")
+}
+
+func audioNeedsReview(status map[string]any) bool {
+	return len(array(status["streams"])) == 2 && str(status, "state") != "CONFIRMED"
 }
 
 // The index uses bounded recent histories loaded in bulk, so filtering the full

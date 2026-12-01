@@ -9691,6 +9691,117 @@
         "description": "Requires a completed account login via /api/v1/auth/login and /api/v1/auth/mfa/verify when MFA is enabled. Submit name using the temporary administrator Cookie and X-CSRF-Token; returns an independent TV-only bearer token immediately. Log out the temporary account session after receiving it. No authorization code, approval or polling is used. Existing TV credentials remain valid."
       }
     },
+    "/api/v1/admin/review-count": {
+      "get": {
+        "tags": [
+          "Admin overview"
+        ],
+        "summary": "Count items awaiting review",
+        "operationId": "getAdminReviewCount",
+        "description": "Counts pending matches, classification suggestions, unconfirmed dual audio tracks and visible songs with information differences. Partial results report the subtotal from available categories.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "total",
+                    "partial"
+                  ],
+                  "properties": {
+                    "total": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "partial": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administrator session required."
+          },
+          "503": {
+            "description": "Status data is temporarily unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/cache-breakdown": {
+      "get": {
+        "tags": [
+          "Admin overview"
+        ],
+        "summary": "Read cache bytes by category",
+        "operationId": "getAdminCacheBreakdown",
+        "description": "Lists indexed audio and video cache bytes and downloaded or derived song cover cache bytes. An unavailable category is omitted. Cover cache bytes are measured separately from the media cache quota.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "audioBytes": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "videoBytes": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "coverBytes": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administrator session required."
+          },
+          "503": {
+            "description": "Status data is temporarily unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/overview": {
       "get": {
         "tags": [

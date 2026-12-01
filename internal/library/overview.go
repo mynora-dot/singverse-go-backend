@@ -55,6 +55,12 @@ func (s *Service) FormalCounts(ctx context.Context) (songs, variants, media int6
 	return songs, variants, media, nil
 }
 
+func (s *Service) PendingDifferenceCount(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.db.GetContext(ctx, &total, s.q["formal-review-count"])
+	return total, err
+}
+
 // RecentSongs returns the newest songs using the exact /media-songs projection.
 func (s *Service) RecentSongs(ctx context.Context, n int) ([]Song, error) {
 	out := []Song{}
