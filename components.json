@@ -1,6 +1,6 @@
 {
   "frontend": {
-    "repository": "mynora-dot/singverse-frontend"
+    "repository": "mynora-dot/singverse-react-frontend"
   },
   "mobile": {
     "repository": "mynora-dot/singverse-mobile"

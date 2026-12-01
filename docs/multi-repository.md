@@ -4,7 +4,7 @@
 
 | 仓库 | 交付内容 |
 |---|---|
-| mynora-dot/singverse-frontend | 管理、亲友、公开下载三个页面的完整 dist |
+| mynora-dot/singverse-react-frontend | 管理、亲友、公开下载三个页面的完整 dist |
 | mynora-dot/singverse-go-backend | Go、数据库、系统契约、管理平台镜像、组合 Compose |
 | mynora-dot/singverse-compute | Python、固定运行库、模型工具、计算节点镜像 |
 | mynora-dot/singverse-mobile | Android 手机端各架构 APK |
